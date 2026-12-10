@@ -29,6 +29,8 @@ export interface UsageMetric {
   id: string;
   label: string;
   used: number | null;
+  /** Standalone reading when the observed quantity cannot be compared with the allowance. */
+  observedValue?: number | null;
   limit: number;
   unit: MetricUnit;
   period: MetricPeriod;

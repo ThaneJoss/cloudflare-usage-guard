@@ -56,6 +56,7 @@ describe("usage metrics", () => {
 
   it("builds UTC day and month windows across a leap-day boundary", () => {
     expect(getTimeWindows(new Date("2028-02-29T23:59:59.000Z"))).toEqual({
+      asOf: "2028-02-29T23:59:59.000Z",
       dayStart: "2028-02-29T00:00:00.000Z",
       dayEnd: "2028-03-01T00:00:00.000Z",
       monthStart: "2028-02-01T00:00:00.000Z",

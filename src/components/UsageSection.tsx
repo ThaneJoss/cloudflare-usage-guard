@@ -112,7 +112,9 @@ function ProductCard({ product }: { product: ProductUsage }) {
         </div>
         <div className={`risk-badge status-${status}`}>
           <span />
-          {statusLabel(status)}
+          {status === "unavailable" && product.available && product.partial
+            ? "部分数据"
+            : statusLabel(status)}
         </div>
       </div>
 
@@ -163,13 +165,9 @@ function ProductCard({ product }: { product: ProductUsage }) {
 function MetricRow({ metric }: { metric: UsageMetric }) {
   const utilization = metric.utilization;
   const fill = utilization === null ? 0 : Math.min(utilization, 100);
-  const valueText =
-    metric.used === null
-      ? "数据不可用"
-      : `${formatMetricValue(metric.used, metric.unit)} / ${formatMetricValue(
-          metric.limit,
-          metric.unit,
-        )}`;
+  const showQuota = metric.observedValue === undefined;
+  const value = metric.observedValue ?? metric.used;
+  const valueText = value === null ? "数据不可用" : formatMetricValue(value, metric.unit);
 
   const progressAria =
     utilization === null
@@ -185,20 +183,25 @@ function MetricRow({ metric }: { metric: UsageMetric }) {
     <div className={`metric-row metric-${metric.status}`}>
       <div className="metric-heading">
         <span>{metric.label}</span>
-        <strong>{valueText}</strong>
-      </div>
-      <div
-        className="progress-track"
-        role="progressbar"
-        aria-label={`${metric.label} 使用率`}
-        {...progressAria}
-      >
-        <span style={{ width: `${fill}%` }} />
-      </div>
-      <div className="metric-meta">
         <strong>
-          {utilization === null ? "—" : `${formatPercent(utilization)}%`}
+          {valueText}
+          {showQuota && metric.used !== null && ` / ${formatMetricValue(metric.limit, metric.unit)}`}
         </strong>
+      </div>
+      {showQuota && (
+        <div
+          className="progress-track"
+          role="progressbar"
+          aria-label={`${metric.label} 使用率`}
+          {...progressAria}
+        >
+          <span style={{ width: `${fill}%` }} />
+        </div>
+      )}
+      <div className="metric-meta">
+        {showQuota && (
+          <strong>{utilization === null ? "—" : `${formatPercent(utilization)}%`}</strong>
+        )}
         <span>
           {precisionLabel(metric.precision)} · {periodLabel(metric.period)}
           {metric.resetAt ? ` · ${resetLabel(metric.resetAt)}` : ""}

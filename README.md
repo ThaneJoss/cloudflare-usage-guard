@@ -41,7 +41,7 @@
 | Workers | 请求 | UTC 日 | Analytics 估算 |
 | Workers KV | 读、写、删除、列表、存储 | UTC 日 / 当前 | Analytics 估算 |
 | D1 | 行读取、行写入、账户存储 | UTC 日 / 当前 | Analytics 估算 |
-| R2 | 所有类别 Class A、Class B、当前存储快照 | UTC 月 / 当前 | Analytics 合计；未区分类别的非零值不推算免费余量 |
+| R2 | Standard 的 Class A、Class B 操作与所有存储类别的当前快照 | UTC 月 / 当前 | Analytics 估算 |
 | Queues | 计费操作 | UTC 日 | Analytics 估算 |
 | Pages | 构建次数 | UTC 月 | REST API 计数 / 下限数据 |
 | 可计费用量 | 当前账期成本驱动因素 | 日级 / 账期 | Billable Usage API V1 官方值 |
@@ -57,9 +57,10 @@ Workers AI、Images、Vectorize、Browser Rendering 和 Workflows 暂时只列�
   当前实现不会把截断子集当作账户总量；尚未实现完整存储分页。
 - 每个来源同时开始并拥有 20 秒采集预算。超时取消后续 GraphQL、REST 分页和 SDK 请求，
   不等待忽略取消的来源；已完成来源仍进入快照。鉴权和缓存耗时不属于该采集预算。
-- R2 免费层只适用于 Standard。当前采集未验证可区分存储类别的字段，因此保留所有
-  类别的原始合计，但非零用量不展示免费额度使用率或重置时间；未知动作也不能按零处理。
-  完整成功查询的零估算仍可展示为零。真实费用继续以官方账单层为准。
+- R2 操作按 `actionType` 与 `storageClass` 分组，只有 Standard 计入 Class A、Class B
+  月度免费额度。遇到未知动作或类别时，受影响的指标展示已确认的 Standard 下限或已识别操作合计。
+  存储快照汇总最近 24 小时内每个桶、每种存储类别的最新数据与元数据字节数。
+  存储计费用量按每日峰值折算为 GB-month，费用可在官方账单中核对。
 - 不完整的 Pages 下限可以证明已发生的告警，但低下限不能证明实际用量健康。
 
 ### 数据层与缓存
