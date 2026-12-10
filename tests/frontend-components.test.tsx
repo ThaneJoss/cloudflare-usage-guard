@@ -31,7 +31,9 @@ describe("控制台组件", () => {
 
     render(<FilterableUsage />);
 
-    expect(screen.getAllByRole("progressbar")).toHaveLength(14);
+    expect(screen.getAllByRole("progressbar")).toHaveLength(13);
+    expect(screen.getByText("6.42 GB")).toBeVisible();
+    expect(screen.queryByRole("progressbar", { name: "当前存储快照 使用率" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "需要关注" }));
     expect(screen.getByRole("heading", { name: "Workers" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Workers KV" })).toBeVisible();
@@ -127,27 +129,24 @@ describe("控制台组件", () => {
       screen.getByRole("button", { name: "刷新页面以登录" }),
     ).toBeVisible();
   });
-  it("R2 类别未知不会显示健康、重置时间或下限标签", () => {
+  it("R2 类别未知时展示已采集的合计与快照，只为可判断的额度显示进度", () => {
     const payload = createDemoPayload();
     const product = payload.products.find((item) => item.id === "r2")!;
     product.partial = true;
-    product.error = "存储类别未区分，免费额度无法判断";
-    for (const metric of product.metrics) {
-      metric.used = null;
-      metric.utilization = null;
-      metric.resetAt = null;
-      metric.status = "unavailable";
-    }
+    product.error = "部分操作的存储类别未知";
+    product.metrics[0] = {
+      ...product.metrics[0]!, label: "Class A（已识别合计）", used: null, observedValue: 125,
+      utilization: null, resetAt: null, status: "unavailable",
+    };
     render(<UsageSection products={[product]} filter="attention" onFilterChange={vi.fn()} />);
     expect(screen.getByRole("heading", { name: "R2" })).toBeVisible();
+    expect(screen.getByText("部分数据")).toBeVisible();
     expect(screen.getByText("额度未完全确认")).toBeVisible();
-    expect(screen.getByText(/存储类别未区分/)).toBeVisible();
+    expect(screen.getByText("125")).toBeVisible();
+    expect(screen.getByText("6.42 GB")).toBeVisible();
     expect(screen.queryByText("运行稳健")).not.toBeInTheDocument();
     expect(screen.queryByText("下限数据")).not.toBeInTheDocument();
-    expect(screen.queryByText(/重置/)).not.toBeInTheDocument();
-    for (const bar of screen.getAllByRole("progressbar")) {
-      expect(bar).not.toHaveAttribute("aria-valuenow");
-    }
+    expect(screen.getAllByRole("progressbar")).toEqual([screen.getByRole("progressbar", { name: "Class B 使用率" })]);
   });
 
   it("部分数据不能显示全部采集器在线或没有风险", () => {

@@ -8,11 +8,13 @@ import type {
   UsageSummary,
 } from "../../shared/usage";
 import {
+  createObservedMetric,
   getProductMetadata,
   PRODUCT_CATALOG,
   QUOTA_CATALOG_AS_OF,
   REALTIME_COVERAGE_GAPS,
   type ProductId,
+  type QuotaMetricDefinition,
 } from "../../shared/quota-catalog";
 import {
   CloudflareClient,
@@ -21,6 +23,7 @@ import {
   type KvUsageRaw,
   type PagesUsageRaw,
   type QueueUsageRaw,
+  type R2OperationUsage,
   type R2UsageRaw,
   type WorkersUsageRaw,
 } from "./cloudflare";
@@ -107,7 +110,7 @@ export async function collectUsage(
         R2_DEFINITION,
         generatedAt,
         (signal) => client.getR2Usage(windows, signal),
-        (usage) => buildR2Product(usage),
+        (usage) => buildR2Product(usage, windows),
       ),
       loadProduct(
         QUEUES_DEFINITION,
@@ -294,47 +297,49 @@ function buildD1Product(usage: D1UsageRaw, windows: TimeWindows): ProductUsage {
   ]);
 }
 
-function buildR2Product(usage: R2UsageRaw): ProductUsage {
-  const note = "免费额度仅适用于 Standard；当前账户合计未区分存储类别，非零用量无法判断免费余量";
-  const operations = (id: string, label: string, used: number, limit: number) =>
-    createMetric({
-      id, label,
-      // Zero across all categories implies zero Standard usage. Positive totals
-      // cannot be assigned to Standard without a verified category dimension.
-      used: used === 0 && usage.unknownOperations === 0 ? 0 : null,
-      limit,
-      unit: "operations",
-      period: "month",
-      resetAt: null,
-      precision: "analytics-estimate",
-      note,
-    });
+function r2OperationsMetric(
+  definition: QuotaMetricDefinition,
+  count: R2OperationUsage,
+  monthEnd: string,
+): UsageMetric {
+  if (!count.standardComplete && count.standard === 0) {
+    return createObservedMetric(
+      {
+        ...definition,
+        label: `${definition.label}（已识别合计）`,
+        note: "合计包含所有存储类别，Standard 使用率待确认。",
+      },
+      count.total > 0 ? count.total : null,
+      "unavailable",
+    );
+  }
+  return createMetric({
+    ...definition,
+    used: count.standard,
+    resetAt: count.standardComplete ? monthEnd : null,
+    precision: count.standardComplete ? "analytics-estimate" : "lower-bound",
+    note: count.standardComplete ? null : "仅计入已识别的 Standard 操作。",
+  });
+}
+
+function buildR2Product(usage: R2UsageRaw, windows: TimeWindows): ProductUsage {
+  const limits = PRODUCT_CATALOG.r2.metrics;
   const metrics = [
-    operations("r2-class-a", "Class A", usage.classA, PRODUCT_CATALOG.r2.metrics.classA.limit),
-    operations("r2-class-b", "Class B", usage.classB, PRODUCT_CATALOG.r2.metrics.classB.limit),
-    createMetric({
-      id: "r2-storage",
-      label: "当前存储快照",
-      used: usage.storageBytes === 0 ? 0 : null,
-      limit: PRODUCT_CATALOG.r2.metrics.storage.limit,
-      unit: "bytes",
-      period: "current",
-      resetAt: null,
-      precision: "analytics-estimate",
-      note: `${note}；GB-month 额度也不能由当前存储快照推算`,
-    }),
+    r2OperationsMetric(limits.classA, usage.classA, windows.monthEnd),
+    r2OperationsMetric(limits.classB, usage.classB, windows.monthEnd),
+    createObservedMetric(limits.storage, usage.storageBytes, "ok"),
   ];
-  const partial = metrics.some((metric) => metric.status === "unavailable");
+  const partial = !usage.classA.standardComplete || !usage.classB.standardComplete;
   return {
     ...availableProduct(R2_DEFINITION, metrics, [
-      { label: "本自然月 Class A（全部类别）", value: formatInteger(usage.classA) },
-      { label: "本自然月 Class B（全部类别）", value: formatInteger(usage.classB) },
+      { label: "本自然月 Class A（全部类别）", value: formatInteger(usage.classA.total) },
+      { label: "本自然月 Class B（全部类别）", value: formatInteger(usage.classB.total) },
       { label: "当前存储（全部类别）", value: `${formatInteger(usage.storageBytes)} B` },
       { label: "免费操作", value: formatInteger(usage.freeOperations) },
       { label: "未分类操作", value: formatInteger(usage.unknownOperations) },
     ]),
     partial,
-    error: partial ? "采集成功，但存储类别未区分，免费额度无法完全判断；请结合官方账单查看费用。" : null,
+    error: partial ? "部分操作的动作或存储类别未知，受影响的 Standard 免费额度待确认。" : null,
   };
 }
 

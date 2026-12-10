@@ -21,8 +21,8 @@ describe("collectUsage", () => {
         storageBytes: 1_000,
       }),
       getR2Usage: vi.fn().mockResolvedValue({
-        classA: 20,
-        classB: 30,
+        classA: { total: 20, standard: 0, standardComplete: false },
+        classB: { total: 30, standard: 0, standardComplete: false },
         freeOperations: 10,
         unknownOperations: 2,
         storageBytes: 2_000,
@@ -52,7 +52,7 @@ describe("collectUsage", () => {
     expect(result.generatedAt).toBe(now.toISOString());
     expect(result.summary).toEqual({
       overall: "exceeded",
-      trackedMetrics: 6,
+      trackedMetrics: 7,
       attentionMetrics: 3,
       unavailableProducts: 1,
       healthySources: 4,
@@ -108,8 +108,8 @@ describe("collectUsage", () => {
       }),
       getD1Usage: vi.fn().mockResolvedValue({ rowsRead: 0, rowsWritten: 0, storageBytes: 0 }),
       getR2Usage: vi.fn().mockResolvedValue({
-        classA: 0,
-        classB: 0,
+        classA: { total: 0, standard: 0, standardComplete: true },
+        classB: { total: 0, standard: 0, standardComplete: true },
         freeOperations: 0,
         unknownOperations: 0,
         storageBytes: 0,
@@ -190,28 +190,54 @@ describe("collectUsage", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each([
-    { classA: 1, classB: 0, storageBytes: 0, unknownOperations: 0, expected: [null, 0, 0] },
-    { classA: 0, classB: 1, storageBytes: 0, unknownOperations: 0, expected: [0, null, 0] },
-    { classA: 0, classB: 0, storageBytes: 1, unknownOperations: 0, expected: [0, 0, null] },
-    { classA: 0, classB: 0, storageBytes: 0, unknownOperations: 1, expected: [null, null, 0] },
-  ])("R2 类别未知时不推算免费余量：%j", async ({ expected, ...raw }) => {
+  it("R2 只比较 Standard 操作额度，当前存储快照独立展示", async () => {
     const client = zeroUsageClient();
-    client.getR2Usage = vi.fn().mockResolvedValue({ ...raw, freeOperations: 0 });
+    client.getR2Usage = vi.fn().mockResolvedValue({
+      classA: { total: 1_500_000, standard: 250_000, standardComplete: true },
+      classB: { total: 20_000_000, standard: 0, standardComplete: true },
+      storageBytes: 24_000_000_000, freeOperations: 0, unknownOperations: 0,
+    });
     const result = await collectUsage(
-      { CF_ACCOUNT_ID: "account", CF_API_TOKEN: "token" }, new Date(), client,
+      { CF_ACCOUNT_ID: "account", CF_API_TOKEN: "token" }, new Date("2026-07-21T12:00:00Z"), client,
     );
     const r2 = result.products.find((product) => product.id === "r2")!;
-    expect(r2).toMatchObject({ available: true, partial: true });
-    expect(r2.metrics.map((metric) => metric.used)).toEqual(expected);
-    expect(r2.metrics.every((metric) => metric.resetAt === null)).toBe(true);
-    expect(r2.metrics.filter((metric) => metric.used === null).every((metric) =>
-      metric.utilization === null && metric.status === "unavailable",
-    )).toBe(true);
-    expect(r2.details.find((detail) => detail.label.includes("Class A"))?.value).toBe(String(raw.classA));
-    expect(r2.error).toContain("存储类别未区分");
+    expect(r2).toMatchObject({
+      available: true, partial: false, error: null,
+      metrics: [
+        { used: 250_000, utilization: 25, resetAt: "2026-08-01T00:00:00.000Z" },
+        { used: 0, utilization: 0 },
+        { observedValue: 24_000_000_000, used: null, utilization: null, resetAt: null },
+      ],
+    });
+    expect(r2.details).toContainEqual({ label: "本自然月 Class A（全部类别）", value: "1,500,000" });
+    expect(result.sources.find((source) => source.id === "r2")?.status).toBe("ok");
+    expect(result.summary.overall).toBe("ok");
+  });
+
+  it.each([
+    { total: 72, standard: 0, used: null, utilization: null, status: "unavailable", overall: "unknown" },
+    { total: 90, standard: 10, used: 10, utilization: 0.001, status: "unavailable", overall: "unknown" },
+    { total: 1_100_000, standard: 1_000_000, used: 1_000_000, utilization: 100, status: "exceeded", overall: "exceeded" },
+  ])("R2 分类不完整时保留实测值和可确认的告警：%j", async (sample) => {
+    const client = zeroUsageClient();
+    client.getR2Usage = vi.fn().mockResolvedValue({
+      classA: { total: sample.total, standard: sample.standard, standardComplete: false },
+      classB: { total: 32, standard: 20, standardComplete: true },
+      storageBytes: 128, freeOperations: 0, unknownOperations: 0,
+    });
+    const result = await collectUsage({ CF_ACCOUNT_ID: "account", CF_API_TOKEN: "token" }, new Date(), client);
+    const r2 = result.products.find((product) => product.id === "r2")!;
+    expect(r2).toMatchObject({
+      available: true, partial: true,
+      metrics: [
+        { used: sample.used, utilization: sample.utilization, status: sample.status, resetAt: null },
+        { used: 20, status: "ok" },
+        { observedValue: 128, utilization: null },
+      ],
+    });
     expect(result.sources.find((source) => source.id === "r2")?.status).toBe("partial");
-    expect(result.summary.overall).toBe("unknown");
+    expect(r2.metrics[0]?.observedValue).toBe(sample.standard === 0 ? sample.total : undefined);
+    expect(result.summary.overall).toBe(sample.overall);
   });
 
   it("完整的全类别零估算仍可确认 Standard 未使用额度", async () => {
@@ -220,7 +246,7 @@ describe("collectUsage", () => {
     );
     const r2 = result.products.find((product) => product.id === "r2")!;
     expect(r2.partial).toBe(false);
-    expect(r2.metrics.map((metric) => metric.used)).toEqual([0, 0, 0]);
+    expect(r2.metrics.map((metric) => metric.observedValue ?? metric.used)).toEqual([0, 0, 0]);
     expect(result.summary.overall).toBe("ok");
   });
 
@@ -253,8 +279,8 @@ function zeroUsageClient(): UsageClient {
     }),
     getD1Usage: vi.fn().mockResolvedValue({ rowsRead: 0, rowsWritten: 0, storageBytes: 0 }),
     getR2Usage: vi.fn().mockResolvedValue({
-      classA: 0,
-      classB: 0,
+      classA: { total: 0, standard: 0, standardComplete: true },
+      classB: { total: 0, standard: 0, standardComplete: true },
       freeOperations: 0,
       unknownOperations: 0,
       storageBytes: 0,

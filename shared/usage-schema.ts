@@ -11,6 +11,7 @@ const usageMetricSchema = z.object({
   id: z.string(),
   label: z.string(),
   used: nullableNumber,
+  observedValue: z.exactOptional(nullableNumber),
   limit: z.number(),
   unit: z.enum(["requests", "operations", "rows", "bytes", "builds"]),
   period: z.enum(["day", "month", "current"]),

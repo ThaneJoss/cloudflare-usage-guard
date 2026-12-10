@@ -9,6 +9,7 @@ import type {
 export const DECIMAL_GB = 1_000_000_000;
 
 export interface TimeWindows {
+  asOf: string;
   dayStart: string;
   dayEnd: string;
   monthStart: string;
@@ -79,6 +80,7 @@ export function getTimeWindows(now = new Date()): TimeWindows {
   storageStart.setUTCDate(storageStart.getUTCDate() - 31);
 
   return {
+    asOf: now.toISOString(),
     dayStart: dayStart.toISOString(),
     dayEnd: dayEnd.toISOString(),
     monthStart: monthStart.toISOString(),

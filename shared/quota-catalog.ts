@@ -3,6 +3,7 @@ import type {
   MetricUnit,
   ProductUsage,
   RealtimeCoverageGap,
+  UsageMetric,
 } from "./usage";
 
 export const QUOTA_CATALOG_AS_OF = "2026-07-27";
@@ -13,6 +14,24 @@ export interface QuotaMetricDefinition {
   limit: number;
   unit: MetricUnit;
   period: MetricPeriod;
+  note?: string;
+}
+
+export function createObservedMetric(
+  definition: QuotaMetricDefinition,
+  observedValue: number | null,
+  status: "ok" | "unavailable",
+): UsageMetric {
+  return {
+    ...definition,
+    observedValue,
+    used: null,
+    utilization: null,
+    status,
+    resetAt: null,
+    precision: "analytics-estimate",
+    note: definition.note ?? null,
+  };
 }
 
 type ProductMetadata = Pick<
@@ -135,7 +154,7 @@ export const PRODUCT_CATALOG = {
     id: "r2",
     name: "R2",
     eyebrow: "对象存储",
-    description: "免费层仅适用于 Standard；Infrequent Access 不享有免费额度。未区分类别的账户合计不能判断免费余量。",
+    description: "Class A、Class B 的月度免费额度仅适用于 Standard。Infrequent Access 单独计费。",
     behavior: "paid-overage",
     behaviorLabel: "Standard 超额计费 · IA 无免费层",
     documentationUrl: "https://developers.cloudflare.com/r2/pricing/",
@@ -161,6 +180,7 @@ export const PRODUCT_CATALOG = {
         limit: 10_000_000_000,
         unit: "bytes",
         period: "current",
+        note: "快照包含所有存储类别。Standard 每月有 10 GB-month 免费存储额度，按每日峰值折算。",
       },
     },
   },

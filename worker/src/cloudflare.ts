@@ -88,6 +88,12 @@ const operationGroupSchema = z.object({
   }),
 });
 
+const r2OperationGroupSchema = operationGroupSchema.extend({
+  dimensions: operationGroupSchema.shape.dimensions.extend({
+    storageClass: z.string().nullish(),
+  }),
+});
+
 const queueGroupSchema = z.object({
   sum: z.object({ billableOperations: numberSchema }),
   dimensions: z
@@ -132,6 +138,7 @@ const r2StorageGroupSchema = z.object({
   dimensions: z.object({
     bucketName: z.string(),
     datetime: z.string(),
+    storageClass: z.string().nullish(),
   }),
 });
 
@@ -231,9 +238,15 @@ export interface D1UsageRaw {
   storageBytes: number;
 }
 
+export interface R2OperationUsage {
+  total: number;
+  standard: number;
+  standardComplete: boolean;
+}
+
 export interface R2UsageRaw {
-  classA: number;
-  classB: number;
+  classA: R2OperationUsage;
+  classB: R2OperationUsage;
   freeOperations: number;
   unknownOperations: number;
   storageBytes: number;
@@ -459,7 +472,7 @@ export class CloudflareClient {
                 filter: { datetime_geq: $start, datetime_lt: $end }
               ) {
                 sum { requests }
-                dimensions { actionType }
+                dimensions { actionType storageClass }
               }
             }
           }
@@ -468,9 +481,9 @@ export class CloudflareClient {
         {
           accountTag: this.#accountId,
           start: windows.monthStart,
-          end: windows.monthEnd,
+          end: windows.asOf,
         },
-        operationGroupSchema,
+        r2OperationGroupSchema,
         signal,
       ),
       this.#graphQlGroups(
@@ -479,10 +492,10 @@ export class CloudflareClient {
             accounts(filter: { accountTag: $accountTag }) {
               r2StorageAdaptiveGroups(
                 limit: ${GRAPHQL_GROUP_LIMIT}
-                filter: { datetime_geq: $start, datetime_lt: $end }
+                filter: { datetime_geq: $start, datetime_leq: $end }
               ) {
                 max { payloadSize metadataSize objectCount }
-                dimensions { bucketName datetime }
+                dimensions { bucketName datetime storageClass }
               }
             }
           }
@@ -490,37 +503,44 @@ export class CloudflareClient {
         "r2StorageAdaptiveGroups",
         {
           accountTag: this.#accountId,
-          start: windows.monthStart,
-          end: windows.monthEnd,
+          start: new Date(Date.parse(windows.asOf) - 24 * 60 * 60 * 1_000).toISOString(),
+          end: windows.asOf,
         },
         r2StorageGroupSchema,
         signal,
       ),
     ]);
 
-    let classA = 0;
-    let classB = 0;
-    let freeOperations = 0;
-    let unknownOperations = 0;
-    for (const group of operations) {
-      const operationClass = classifyR2Operation(group.dimensions.actionType);
-      if (operationClass === "class-a") classA += group.sum.requests;
-      else if (operationClass === "class-b") classB += group.sum.requests;
-      else if (operationClass === "free") freeOperations += group.sum.requests;
-      else unknownOperations += group.sum.requests;
+    const totals = { "class-a": 0, "class-b": 0, free: 0, unknown: 0 };
+    const standard = { ...totals };
+    const unassigned = { ...totals };
+    for (const { dimensions, sum } of operations) {
+      const action = classifyR2Operation(dimensions.actionType);
+      totals[action] += sum.requests;
+      if (dimensions.storageClass === "Standard") {
+        standard[action] += sum.requests;
+      } else if (dimensions.storageClass !== "InfrequentAccess") {
+        unassigned[action] += sum.requests;
+      }
     }
 
+    const operationUsage = (action: "class-a" | "class-b"): R2OperationUsage => ({
+      total: totals[action],
+      standard: standard[action],
+      standardComplete: unassigned[action] === 0 && unassigned.unknown === 0 && standard.unknown === 0,
+    });
+
     const storagePoints: StoragePoint[] = storage.map((group) => ({
-      entity: group.dimensions.bucketName,
+      entity: JSON.stringify([group.dimensions.bucketName, group.dimensions.storageClass]),
       timestamp: group.dimensions.datetime,
       value: group.max.payloadSize + (group.max.metadataSize ?? 0),
     }));
 
     return {
-      classA,
-      classB,
-      freeOperations,
-      unknownOperations,
+      classA: operationUsage("class-a"),
+      classB: operationUsage("class-b"),
+      freeOperations: totals.free,
+      unknownOperations: totals.unknown,
       storageBytes: sumLatestStoragePoints(storagePoints),
     };
   }

@@ -4,6 +4,7 @@ import type {
   UsagePayload,
 } from "../shared/usage";
 import {
+  createObservedMetric,
   getProductMetadata,
   PRODUCT_CATALOG,
   QUOTA_CATALOG_AS_OF,
@@ -61,12 +62,7 @@ export function createDemoPayload(): UsagePayload {
       metrics: [
         metricFromCatalog(PRODUCT_CATALOG.r2.metrics.classA, 234_180, monthEnd),
         metricFromCatalog(PRODUCT_CATALOG.r2.metrics.classB, 2_820_512, monthEnd),
-        metricFromCatalog(
-          PRODUCT_CATALOG.r2.metrics.storage,
-          6.42 * GB,
-          monthEnd,
-          "当前快照不是精确 GB-month",
-        ),
+        createObservedMetric(PRODUCT_CATALOG.r2.metrics.storage, 6.42 * GB, "ok"),
       ],
       details: [{ label: "免费操作", value: "18,942" }],
     }),

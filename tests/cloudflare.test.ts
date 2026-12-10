@@ -210,6 +210,55 @@ describe("CloudflareClient", () => {
     });
   });
 
+  it("按存储类别归集 R2 操作，并跨月取每个桶和类别的最新存储点", async () => {
+    const windows = getTimeWindows(new Date("2026-08-01T00:10:00Z"));
+    const operations = [
+      ["PutObject", "Standard", 7], ["PutObject", "InfrequentAccess", 13],
+      ["GetObject", "Standard", 2], ["GetObject", "InfrequentAccess", 3],
+      ["DeleteObject", "Standard", 4], ["FutureAction", "InfrequentAccess", 5],
+    ].map(([actionType, storageClass, requests]) => ({ dimensions: { actionType, storageClass }, sum: { requests } }));
+    const storage = [
+      ["one", "Standard", "2026-08-01T00:00:00Z", 100, 2],
+      ["one", "InfrequentAccess", "2026-08-01T00:00:00Z", 30, 1],
+      ["one", "Standard", "2026-07-31T20:00:00Z", 400, 3],
+      ["two", "Standard", "2026-07-31T23:00:00Z", 5, 1],
+    ].map(([bucketName, storageClass, datetime, payloadSize, metadataSize]) => ({
+      dimensions: { bucketName, storageClass, datetime }, max: { payloadSize, metadataSize },
+    }));
+    const fetcher = r2Fetcher(operations, storage);
+    const client = new CloudflareClient({ accountId: "account", apiToken: "token", fetcher });
+    await expect(client.getR2Usage(windows)).resolves.toEqual({
+      classA: { total: 20, standard: 7, standardComplete: true },
+      classB: { total: 5, standard: 2, standardComplete: true },
+      freeOperations: 4, unknownOperations: 5, storageBytes: 139,
+    });
+    const requests = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(requests).toEqual(expect.arrayContaining([
+      {
+        query: expect.stringMatching(/dimensions\s*\{\s*actionType storageClass\s*\}/),
+        variables: { accountTag: "account", start: windows.monthStart, end: windows.asOf },
+      },
+      {
+        query: expect.stringMatching(/dimensions\s*\{\s*bucketName datetime storageClass\s*\}/),
+        variables: { accountTag: "account", start: "2026-07-31T00:10:00.000Z", end: windows.asOf },
+      },
+    ]));
+  });
+
+  it.each([
+    { actionType: "PutObject", storageClass: null, a: false, b: true },
+    { actionType: "GetObject", storageClass: "FutureTier", a: true, b: false },
+    { actionType: "FutureAction", storageClass: "Standard", a: false, b: false },
+    { actionType: "FutureAction", storageClass: undefined, a: false, b: false },
+    { actionType: "DeleteObject", storageClass: undefined, a: true, b: true },
+  ])("R2 未分类记录只影响相关 Standard 额度：%j", async ({ actionType, storageClass, a, b }) => {
+    const fetcher = r2Fetcher([{ dimensions: { actionType, storageClass }, sum: { requests: 1 } }], []);
+    const client = new CloudflareClient({ accountId: "account", apiToken: "token", fetcher });
+    await expect(client.getR2Usage(WINDOWS)).resolves.toMatchObject({
+      classA: { standard: 0, standardComplete: a }, classB: { standard: 0, standardComplete: b },
+    });
+  });
+
   it("returns a lower-bound Pages count when one project cannot be read", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
@@ -349,6 +398,15 @@ describe("CloudflareClient", () => {
     );
   });
 });
+
+function r2Fetcher(operations: unknown[], storage: unknown[]) {
+  return vi.fn<typeof fetch>().mockImplementation(async () =>
+    json({ data: { viewer: { accounts: [{
+      r2OperationsAdaptiveGroups: operations,
+      r2StorageAdaptiveGroups: storage,
+    }] } } }),
+  );
+}
 
 class MemoryResponseCache implements ResponseCache {
   response: Response | null = null;
